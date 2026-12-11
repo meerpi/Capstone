@@ -21,6 +21,7 @@ from torch.distributions.categorical import Categorical
 from torch.utils.tensorboard import SummaryWriter
 
 import env_config
+from rl_utils import layer_init
 
 
 def make_env_thunk(
@@ -52,26 +53,6 @@ def make_env_thunk(
         return env
 
     return thunk
-
-
-def layer_init(
-    layer: nn.Linear,
-    std: float = np.sqrt(2),
-    bias_const: float = 0.0,
-) -> nn.Linear:
-    """Initialize a linear layer with orthogonal weights and constant bias.
-
-    Args:
-        layer: PyTorch linear layer.
-        std: Gain factor for orthogonal initialization.
-        bias_const: Constant value for bias initialization.
-
-    Returns:
-        Initialized linear layer.
-    """
-    nn.init.orthogonal_(layer.weight, std)
-    nn.init.constant_(layer.bias, bias_const)
-    return layer
 
 
 class Agent(nn.Module):
@@ -185,10 +166,11 @@ def train_ppo(args: argparse.Namespace) -> str:
         make_env_thunk(args.scenario, args.tier, args.seed + i)
         for i in range(args.num_envs)
     ]
-    vec_cls = (
-        gym.vector.AsyncVectorEnv if args.async_envs else gym.vector.SyncVectorEnv
+    envs = (
+        gym.vector.AsyncVectorEnv(env_fns, context="forkserver")
+        if args.async_envs
+        else gym.vector.SyncVectorEnv(env_fns)
     )
-    envs = vec_cls(env_fns)
 
     obs_shape = envs.single_observation_space.shape
     obs_dim = int(np.prod(obs_shape))
@@ -644,31 +626,10 @@ def evaluate_ppo_policy(
     else:
         ckpt_obs_dim = 75
 
-    resolved_profile: str | None = None
     if profile is not None:
         resolved_profile = PROFILE_ALIASES.get(str(profile).lower(), str(profile))
     else:
-        manifest_path = "eval_out/checkpoint_profiles.json"
-        if os.path.exists(manifest_path):
-            try:
-                with open(manifest_path) as mf:
-                    manifest_data = json.load(mf)
-                basename = os.path.basename(model_path)
-                entry = (
-                    manifest_data.get(model_path)
-                    or manifest_data.get(basename)
-                    or manifest_data.get(f"models/{basename}")
-                )
-                if entry and "env_profile" in entry and "profile_name" in entry["env_profile"]:
-                    resolved_profile = entry["env_profile"]["profile_name"]
-            except Exception:
-                pass
-
-        if resolved_profile is None:
-            if tier == "front_only":
-                resolved_profile = "legacy_50"
-            else:
-                resolved_profile = "current_75"
+        resolved_profile = "legacy_50" if ckpt_obs_dim == 50 else "current_75"
 
     resolved_profile = PROFILE_ALIASES.get(resolved_profile.lower(), resolved_profile)
     if resolved_profile not in ENV_PROFILES:
@@ -704,14 +665,6 @@ def evaluate_ppo_policy(
 
     for ep in range(episodes):
         seed = seed_start + ep
-        if ep > 0:
-            env = env_config.make_env(
-                scenario=scenario,
-                tier=tier,
-                seed=seed,
-                tactical_overtaking=True,
-                **env_overrides,
-            )
         obs, info = env.reset(seed=seed)
         ep_steps = 0
         ep_speeds: list[float] = []

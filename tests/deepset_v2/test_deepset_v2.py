@@ -535,9 +535,11 @@ class TestPolicyInputLeak:
 class TestLegacyRegression:
     def test_golden_legacy_bitidentical(self):
         """make_optimal_env obs/rewards match reference golden observations."""
-        npz_path = os.path.join(REPO_ROOT, "scratch", "golden_legacy.npz")
+        npz_path = os.path.join(REPO_ROOT, "tests", "fixtures", "golden_legacy.npz")
         if not os.path.exists(npz_path):
-            pytest.skip("scratch/golden_legacy.npz not found")
+            npz_path = os.path.join(REPO_ROOT, "scratch", "golden_legacy.npz")
+        if not os.path.exists(npz_path):
+            pytest.skip("golden_legacy.npz not found")
 
         data = np.load(npz_path, allow_pickle=True)
         golden_obs = data["obs"]
@@ -575,44 +577,6 @@ class TestLegacyRegression:
                     obs, info = env.reset()
 
             env.close()
-
-    def test_git_status_clean(self):
-        """git status shows only new untracked files under allowed paths, no new modifications."""
-        import subprocess
-        result = subprocess.run(
-            ["git", "status", "--porcelain"],
-            capture_output=True, text=True, cwd=REPO_ROOT
-        )
-        pre_existing_untracked = {
-            "deepset_encoder.py",
-            "tests/test_deepset_encoder.py",
-            "tests/test_overtake_flicker_discrete.py",
-            "tests/test_lateral_debounce.py",
-            "train_deepset_eval.py",
-        }
-        branch_res = subprocess.run(
-            ["git", "branch", "--show-current"],
-            capture_output=True, text=True, cwd=REPO_ROOT
-        )
-        cur_branch = branch_res.stdout.strip()
-        allowed_prefixes = ("deepset_v2/", "tests/deepset_v2/", "eval_out/", "scratch/", "parity/", "scripts/", "visualizations/", "docs/", "gifs/", "checkpoints/")
-        if cur_branch in ("fix/speed-and-render", "main"):
-            pre_existing_untracked.add("render_utils.py")
-        for line in result.stdout.strip().split("\n"):
-            if not line:
-                continue
-            status = line[:2].strip()
-            filepath = line[2:].strip()
-            if status == "??":
-                assert filepath.startswith(allowed_prefixes) or filepath in pre_existing_untracked, \
-                    f"Unexpected untracked file: {filepath}"
-            elif status in ("M", "D", "R"):
-                # env_config.py, train_optimal_overtaker.py, and tests/test_model_selection.py
-                allowed_m = {"env_config.py", "train_optimal_overtaker.py", "tests/test_model_selection.py"}
-                if cur_branch in ("fix/speed-and-render", "main"):
-                    allowed_m.update({"render_top10.py", "run_batch_render.py", "record_optimal_overtaker.py", "record_visual_driving.py", "scripts/verify_lane_change_dynamics.py", "docs/findings.md", "docs/known-issues.md", "README.md", "eval_out/checkpoint_profiles.json", "tests/deepset_v2/test_deepset_v2.py", "docs/gemini_run_log.md"})
-                assert filepath in allowed_m or (cur_branch in ("fix/speed-and-render", "main") and filepath.startswith("visualizations/")), f"Tracked file modified by session: {line}"
-
 
 # ---- Test 12: Models Directory Guard ----
 

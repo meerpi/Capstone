@@ -46,7 +46,7 @@ from torch.utils.tensorboard import SummaryWriter
 
 from deepset_v2.env import make_deepset_env_v2
 from deepset_v2.model import DeepSetAgent
-from scripts.evaluate_comparison_100seeds import clopper_pearson_ci
+from rl_utils import clopper_pearson_ci, is_better_candidate
 
 
 def make_env_thunk(
@@ -72,50 +72,6 @@ def make_env_thunk(
         env = gym.wrappers.RecordEpisodeStatistics(env)
         return env
     return thunk
-
-
-def is_better_candidate(
-    candidate: dict[str, Any],
-    best: dict[str, Any] | None,
-    reversal_threshold: float = 2.0,
-) -> bool:
-    """Lexicographic safety and behavioral sanity comparator:
-    (crashes == 0, chatter_ok, -crashes, -reversal_rate, merge_successes, mean_speed_kmh).
-    """
-    if best is None:
-        return True
-
-    def _extract_reversal(d: dict[str, Any]) -> float:
-        for k in (
-            "action_reversal_rate",
-            "reversal_rate",
-            "rapid_reversals_per_ep",
-            "mean_reversals",
-            "mean_rapid_reversals",
-            "chatter_rate",
-        ):
-            if k in d:
-                return float(d[k])
-        return 0.0
-
-    c_crashes = float(candidate["crashes"])
-    b_crashes = float(best["crashes"])
-    c_rev = _extract_reversal(candidate)
-    b_rev = _extract_reversal(best)
-    c_chatter_rank = 1.0 if c_rev <= reversal_threshold else -c_rev
-    b_chatter_rank = 1.0 if b_rev <= reversal_threshold else -b_rev
-    c_succ = float(candidate.get("merge_successes", 0))
-    b_succ = float(best.get("merge_successes", 0))
-    c_speed = float(candidate.get("mean_speed_kmh", 0.0))
-    b_speed = float(best.get("mean_speed_kmh", 0.0))
-
-    return (c_crashes == 0, c_chatter_rank, -c_crashes, c_succ, c_speed) > (
-        b_crashes == 0,
-        b_chatter_rank,
-        -b_crashes,
-        b_succ,
-        b_speed,
-    )
 
 
 def evaluate_deepset(
@@ -291,7 +247,7 @@ def train_deepset(args: argparse.Namespace) -> str:
         )
         for i in range(args.num_envs)
     ]
-    envs = gym.vector.AsyncVectorEnv(env_fns)
+    envs = gym.vector.AsyncVectorEnv(env_fns, context="forkserver")
 
     obs_shape = envs.single_observation_space.shape
     obs_dim = int(np.prod(obs_shape))
@@ -619,7 +575,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--val-frequency", type=int, default=50000)
     parser.add_argument("--val-start-step", type=int, default=50000)
     parser.add_argument("--val-seeds", type=int, default=50, help="Validation seeds (default: 50, Clopper-Pearson 95%% CI upper bound 7.1%%)")
-    parser.add_argument("--val-seed-start", type=int, default=4000)
+    parser.add_argument("--val-seed-start", type=int, default=3000)
 
     # Evaluation
     parser.add_argument("--eval-only", action="store_true", default=False)

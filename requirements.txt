@@ -41,14 +41,15 @@ pillow==12.3.0
 protobuf==7.36.1
 pygame-ce==2.5.8
 pyparsing==3.3.2
+pytest==9.1.1
 python-dateutil==2.9.0.post0
+scipy==1.18.1
 setuptools==84.0.0
 six==1.17.0
 sympy==1.14.0
 tensorboard==2.21.0
 tensorboard-data-server==0.7.2
 torch==2.14.0
-torchvision==0.29.0
 triton==3.8.0
 typing_extensions==4.16.0
 Werkzeug==3.1.8

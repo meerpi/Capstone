@@ -240,86 +240,61 @@ def evaluate_mobil_lane_change(
 
     candidates: list[tuple[int, float]] = []
 
-    # Check Left Lane (target lane = ego_lane - 1, action = 0)
-    if ego_lane > 0:
-        lead_left = neighbors.get("lead_left")
-        lag_left = neighbors.get("lag_left")
+    lane_checks = [
+        (0, ego_lane > 0, neighbors.get("lead_left"), neighbors.get("lag_left")),
+        (2, ego_lane < lanes_count - 1, neighbors.get("lead_right"), neighbors.get("lag_right")),
+    ]
+
+    for action_idx, lane_exists, lead_target, lag_target in lane_checks:
+        if not lane_exists:
+            continue
 
         # Physical clearance guard
-        clear_lead = lead_left is None or lead_left["dx"] > s0
-        clear_lag = lag_left is None or abs(lag_left["dx"]) > s0
+        clear_lead = lead_target is None or lead_target["dx"] > s0
+        clear_lag = lag_target is None or abs(lag_target["dx"]) > s0
+        if not (clear_lead and clear_lag):
+            continue
 
-        if clear_lead and clear_lag:
-            # Safety criterion for new follower
-            if lag_left is not None:
-                lag_v = lag_left["v"]
-                lag_gap = abs(lag_left["dx"])
-                a_new_lag_pred = compute_idm_acceleration(
-                    ego_speed=lag_v,
-                    lead_speed=ego_speed,
-                    gap=lag_gap,
-                    target_speed=v0,
-                    params=cfg,
-                )
-                safe_lag = a_new_lag_pred >= -b_safe
-            else:
-                a_new_lag_pred = 0.0
-                safe_lag = True  # Vacuously true if unobserved / no follower
-
-            # Ego safety in target lane
-            a_ego_left_pred = compute_idm_acceleration(
-                ego_speed=ego_speed,
-                lead_speed=lead_left["v"] if lead_left else None,
-                gap=lead_left["dx"] if lead_left else None,
+        # Safety and politeness terms for new follower
+        if lag_target is not None:
+            lag_v = lag_target["v"]
+            lag_gap = abs(lag_target["dx"])
+            a_new_lag_pred = compute_idm_acceleration(
+                ego_speed=lag_v,
+                lead_speed=ego_speed,
+                gap=lag_gap,
                 target_speed=v0,
                 params=cfg,
             )
-            safe_ego = a_ego_left_pred >= -b_safe
-
-            if safe_lag and safe_ego:
-                ego_gain = a_ego_left_pred - a_ego_curr
-                incentive = ego_gain
-                if incentive > acc_gain_th:
-                    candidates.append((0, incentive))
-
-    # Check Right Lane (target lane = ego_lane + 1, action = 2)
-    if ego_lane < lanes_count - 1:
-        lead_right = neighbors.get("lead_right")
-        lag_right = neighbors.get("lag_right")
-
-        clear_lead = lead_right is None or lead_right["dx"] > s0
-        clear_lag = lag_right is None or abs(lag_right["dx"]) > s0
-
-        if clear_lead and clear_lag:
-            if lag_right is not None:
-                lag_v = lag_right["v"]
-                lag_gap = abs(lag_right["dx"])
-                a_new_lag_pred = compute_idm_acceleration(
-                    ego_speed=lag_v,
-                    lead_speed=ego_speed,
-                    gap=lag_gap,
-                    target_speed=v0,
-                    params=cfg,
-                )
-                safe_lag = a_new_lag_pred >= -b_safe
-            else:
-                a_new_lag_pred = 0.0
-                safe_lag = True
-
-            a_ego_right_pred = compute_idm_acceleration(
-                ego_speed=ego_speed,
-                lead_speed=lead_right["v"] if lead_right else None,
-                gap=lead_right["dx"] if lead_right else None,
+            a_new_lag_old = compute_idm_acceleration(
+                ego_speed=lag_v,
+                lead_speed=lead_target["v"] if lead_target else None,
+                gap=(lag_gap + lead_target["dx"]) if lead_target else None,
                 target_speed=v0,
                 params=cfg,
             )
-            safe_ego = a_ego_right_pred >= -b_safe
+            safe_lag = a_new_lag_pred >= -b_safe
+        else:
+            a_new_lag_pred = 0.0
+            a_new_lag_old = 0.0
+            safe_lag = True  # Vacuously true if unobserved / no follower
 
-            if safe_lag and safe_ego:
-                ego_gain = a_ego_right_pred - a_ego_curr
-                incentive = ego_gain
-                if incentive > acc_gain_th:
-                    candidates.append((2, incentive))
+        # Ego safety in target lane
+        a_ego_target_pred = compute_idm_acceleration(
+            ego_speed=ego_speed,
+            lead_speed=lead_target["v"] if lead_target else None,
+            gap=lead_target["dx"] if lead_target else None,
+            target_speed=v0,
+            params=cfg,
+        )
+        safe_ego = a_ego_target_pred >= -b_safe
+
+        if safe_lag and safe_ego:
+            ego_gain = a_ego_target_pred - a_ego_curr
+            lag_disadvantage = a_new_lag_old - a_new_lag_pred
+            incentive = ego_gain - politeness * lag_disadvantage
+            if incentive > acc_gain_th:
+                candidates.append((action_idx, incentive))
 
     if not candidates:
         return None

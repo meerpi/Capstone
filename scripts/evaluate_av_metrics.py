@@ -55,7 +55,7 @@ import baseline_classical
 import env_config
 from deepset_v2.env import make_deepset_env_v2
 from deepset_v2.model import DeepSetAgent
-from parity.metrics import clopper_pearson
+from rl_utils import clopper_pearson_ci as clopper_pearson
 from ppo import Agent as FFAgent
 from ppo_lstm import RecurrentAgent
 from render_utils import compute_mean_npc_speed
@@ -96,11 +96,13 @@ def evaluate_single_episode(
             target_speeds=target_speeds,
         )
     elif ptype == "deepset_v2":
+        target_speeds = policy_spec.get("target_speeds", [20.0, 25.0, 30.0])
         env = make_deepset_env_v2(
             tier="full_adas",
             scenario="highway",
             seed=seed,
             range_m=100.0,
+            target_speeds=target_speeds,
         )
     elif ptype == "classical":
         if profile == "legacy":
@@ -540,6 +542,7 @@ def get_benchmark_policies() -> list[dict[str, Any]]:
             "name": "DeepSet v2 (2M Baseline)",
             "type": "deepset_v2",
             "model_path": "checkpoints/deepset_v2_highway_2m_best.pt",
+            "target_speeds": [20.0, 25.0, 30.0],
             "profile": "current",
         },
         {

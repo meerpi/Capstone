@@ -23,6 +23,7 @@ from torch.distributions.categorical import Categorical
 from torch.utils.tensorboard import SummaryWriter
 
 import env_config
+from rl_utils import layer_init
 
 
 def parse_args() -> argparse.Namespace:
@@ -172,13 +173,6 @@ def parse_args() -> argparse.Namespace:
         help="Starting seed for evaluation.",
     )
     return parser.parse_args()
-
-
-def layer_init(layer: nn.Module, std: float = np.sqrt(2), bias_const: float = 0.0) -> nn.Module:
-    """Initialize linear layers with orthogonal weights and constant biases."""
-    torch.nn.init.orthogonal_(layer.weight, std)
-    torch.nn.init.constant_(layer.bias, bias_const)
-    return layer
 
 
 def lstm_init(lstm: nn.LSTM) -> nn.LSTM:
@@ -464,7 +458,7 @@ def train_ppo_lstm(args: argparse.Namespace) -> str:
         )
         for i in range(args.num_envs)
     ]
-    envs = gym.vector.AsyncVectorEnv(env_fns)
+    envs = gym.vector.AsyncVectorEnv(env_fns, context="forkserver")
 
     obs_shape = envs.single_observation_space.shape
     obs_dim = int(np.prod(obs_shape))
@@ -964,31 +958,10 @@ def evaluate_ppo_lstm_policy(
     else:
         ckpt_obs_dim = 75
 
-    resolved_profile: str | None = None
     if profile is not None:
         resolved_profile = PROFILE_ALIASES.get(str(profile).lower(), str(profile))
     else:
-        manifest_path = "eval_out/checkpoint_profiles.json"
-        if os.path.exists(manifest_path):
-            try:
-                with open(manifest_path) as mf:
-                    manifest_data = json.load(mf)
-                basename = os.path.basename(model_path)
-                entry = (
-                    manifest_data.get(model_path)
-                    or manifest_data.get(basename)
-                    or manifest_data.get(f"models/{basename}")
-                )
-                if entry and "env_profile" in entry and "profile_name" in entry["env_profile"]:
-                    resolved_profile = entry["env_profile"]["profile_name"]
-            except Exception:
-                pass
-
-        if resolved_profile is None:
-            if tier == "front_only":
-                resolved_profile = "legacy_50"
-            else:
-                resolved_profile = "current_75"
+        resolved_profile = "legacy_50" if ckpt_obs_dim == 50 else "current_75"
 
     resolved_profile = PROFILE_ALIASES.get(resolved_profile.lower(), resolved_profile)
     if resolved_profile not in ENV_PROFILES:

@@ -39,57 +39,7 @@ from torch.distributions.categorical import Categorical
 from torch.utils.tensorboard import SummaryWriter
 
 import env_config
-
-
-def is_better_candidate(
-    candidate: dict[str, Any],
-    best: dict[str, Any] | None,
-    reversal_threshold: float = 2.0,
-) -> bool:
-    """Compare evaluation candidates lexicographically (safety & behavioral sanity first).
-
-    Lexicographic sort key:
-        (crashes == 0, chatter_ok, -crashes, -reversal_rate, mean_speed_kmh)
-
-    Criteria:
-    - Zero-crash checkpoints strictly beat any checkpoint with >= 1 crash.
-    - Among candidates in the same crash tier, acceptable chatter (reversal_rate <= threshold)
-      strictly beats chattering policies (reversal_rate > threshold).
-    - If candidate exceeds the reversal threshold while current best satisfies it,
-      the candidate is rejected / deprioritized.
-    - Among equal crash and chatter tiers, fewer crashes and lower reversal rate win.
-    - Higher mean speed acts as the final tiebreaker.
-    """
-    if best is None:
-        return True
-
-    def _extract_reversal(d: dict[str, Any]) -> float:
-        for k in (
-            "action_reversal_rate",
-            "reversal_rate",
-            "rapid_reversals_per_ep",
-            "mean_reversals",
-            "mean_rapid_reversals",
-            "chatter_rate",
-        ):
-            if k in d:
-                return float(d[k])
-        return 0.0
-
-    def _extract_key(d: dict[str, Any]) -> tuple[bool, bool, float, float, float]:
-        if "crashes" in d:
-            crashes = float(d["crashes"])
-        elif "crash_rate" in d:
-            crashes = float(d["crash_rate"])
-        else:
-            crashes = 0.0
-
-        rev_rate = _extract_reversal(d)
-        chatter_rank = 1.0 if rev_rate <= reversal_threshold else -rev_rate
-        speed = float(d.get("mean_speed_kmh", 0.0))
-        return (crashes == 0.0, chatter_rank, -crashes, speed)
-
-    return _extract_key(candidate) > _extract_key(best)
+from rl_utils import is_better_candidate, layer_init
 
 
 class PIDLagrangianController:
@@ -186,15 +136,6 @@ def make_env_thunk(
         return env
 
     return thunk
-
-
-def layer_init(
-    layer: nn.Linear, std: float = np.sqrt(2), bias_const: float = 0.0
-) -> nn.Linear:
-    """Initialize linear layer with orthogonal weights."""
-    nn.init.orthogonal_(layer.weight, std)
-    nn.init.constant_(layer.bias, bias_const)
-    return layer
 
 
 class OptimalAgent(nn.Module):
@@ -327,7 +268,7 @@ def train(args: argparse.Namespace) -> str:
         )
         for i in range(args.num_envs)
     ]
-    envs = gym.vector.AsyncVectorEnv(env_fns)
+    envs = gym.vector.AsyncVectorEnv(env_fns, context="forkserver")
 
     obs_shape = envs.single_observation_space.shape
     obs_dim = int(np.prod(obs_shape))

@@ -242,7 +242,8 @@ def make_deepset_env_v2(
     # Insert tier-filtering stash wrapper below the tactical wrapper
     env = _KinematicsStashWrapper(env, tier=tier)
 
-    # Tactical reward/info wrapper (reward shaping ON, continuous features OFF)
+    # Tactical reward/info wrapper (reward shaping ON, continuous features OFF;
+    # obs construction skipped since DeepSetObsWrapper builds obs from Kinematics)
     env = TacticalLaneObservationWrapper(
         env,
         collision_penalty=collision_penalty,
@@ -250,6 +251,7 @@ def make_deepset_env_v2(
         apply_reward_shaping=True,
         include_continuous_features=False,
         lateral_debounce_steps=lateral_debounce_steps,
+        compute_obs=False,
     )
 
     # DeepSet observation wrapper on top

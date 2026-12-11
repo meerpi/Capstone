@@ -37,9 +37,12 @@ scan_overtakes.py
 Report*.pdf
 Form*.docx
 Form*.pdf
+DSN4091_*.docx
+*Supervisor List*.pdf
 
-# Scratch & temporary artifacts
+# Scratch, slide WIP & temporary artifacts
 scratch/
+deck_review0/
 *.zip
 
 # Private Viva & Defense Handbook (Local only)

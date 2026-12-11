@@ -305,6 +305,51 @@ def get_scenario_names() -> list[str]:
     return list(SCENARIO_ENV_IDS.keys())
 
 
+def _update_overtake_tracker(
+    ego: Any,
+    vehicles: Any,
+    vehicles_ahead: set[int],
+    credited_overtakes: set[int],
+    dwell_counters: dict[int, int],
+    overtake_dwell_steps: int,
+    max_overtake_lon_dist: float,
+) -> int:
+    """Update adjacent-corridor overtake dwell tracking; return 0 or 1 credit."""
+    current_candidates: list[tuple[float, int]] = []
+    ego_lane = ego.lane_index[2] if hasattr(ego, "lane_index") else 0
+    for v in vehicles:
+        if v is ego:
+            continue
+        v_id = id(v)
+        if v_id in credited_overtakes:
+            continue
+        v_lane = v.lane_index[2] if hasattr(v, "lane_index") else 0
+        lane_diff = abs(v_lane - ego_lane)
+        dx = float(v.position[0] - ego.position[0])
+        dy = abs(float(v.position[1] - ego.position[1]))
+
+        if dx > 0:
+            if lane_diff <= 1:
+                vehicles_ahead.add(v_id)
+            dwell_counters[v_id] = 0
+        elif dx < 0 and v_id in vehicles_ahead:
+            if lane_diff <= 1 and abs(dx) <= max_overtake_lon_dist:
+                dwell_counters[v_id] = dwell_counters.get(v_id, 0) + 1
+                if dwell_counters[v_id] >= overtake_dwell_steps:
+                    current_candidates.append((dy, v_id))
+            else:
+                dwell_counters[v_id] = 0
+        else:
+            dwell_counters[v_id] = 0
+
+    if current_candidates:
+        current_candidates.sort(key=lambda item: item[0])
+        _, best_id = current_candidates[0]
+        credited_overtakes.add(best_id)
+        return 1
+    return 0
+
+
 class TacticalOvertakingWrapper(gym.Wrapper):
     """Augments highway-env with overtaking bonus, headway penalty, and action masks.
 
@@ -381,37 +426,16 @@ class TacticalOvertakingWrapper(gym.Wrapper):
         if hasattr(unwrapped, "vehicle") and hasattr(unwrapped, "road"):
             ego = unwrapped.vehicle
             # Overtake bonus (only for same or adjacent lane vehicles, dwell >= 5 steps, once per episode)
-            current_candidates: list[tuple[float, int]] = []
-            ego_lane = ego.lane_index[2] if hasattr(ego, "lane_index") else 0
-            for v in unwrapped.road.vehicles:
-                if v is not ego:
-                    v_id = id(v)
-                    if v_id in self._credited_overtakes:
-                        continue
-                    v_lane = v.lane_index[2] if hasattr(v, "lane_index") else 0
-                    lane_diff = abs(v_lane - ego_lane)
-                    dx = float(v.position[0] - ego.position[0])
-                    dy = abs(float(v.position[1] - ego.position[1]))
-
-                    if dx > 0:
-                        if lane_diff <= 1:
-                            self._vehicles_ahead.add(v_id)
-                        self._dwell_counters[v_id] = 0
-                    elif dx < 0 and v_id in self._vehicles_ahead:
-                        if lane_diff <= 1 and abs(dx) <= self.max_overtake_lon_dist:
-                            self._dwell_counters[v_id] = self._dwell_counters.get(v_id, 0) + 1
-                            if self._dwell_counters[v_id] >= self.overtake_dwell_steps:
-                                current_candidates.append((dy, v_id))
-                        else:
-                            self._dwell_counters[v_id] = 0
-                    else:
-                        self._dwell_counters[v_id] = 0
-
-            if current_candidates:
-                current_candidates.sort(key=lambda item: item[0])
-                _, best_id = current_candidates[0]
-                self._credited_overtakes.add(best_id)
-                overtake_count = 1
+            overtake_count = _update_overtake_tracker(
+                ego=ego,
+                vehicles=unwrapped.road.vehicles,
+                vehicles_ahead=self._vehicles_ahead,
+                credited_overtakes=self._credited_overtakes,
+                dwell_counters=self._dwell_counters,
+                overtake_dwell_steps=self.overtake_dwell_steps,
+                max_overtake_lon_dist=self.max_overtake_lon_dist,
+            )
+            if overtake_count:
                 bonus += self.overtake_reward
 
             # Headway penalty for tailgating a slower lead car in lane
@@ -502,8 +526,14 @@ class TacticalLaneObservationWrapper(gym.Wrapper):
         overtake_dwell_steps: int = 5,
         max_overtake_lon_dist: float = 30.0,
         lateral_debounce_steps: int = 0,
+        compute_obs: bool = True,
     ) -> None:
         super().__init__(env)
+        lanes_count = int(getattr(env.unwrapped, "config", {}).get("lanes_count", self.NUM_LANES))
+        if compute_obs and lanes_count > self.NUM_LANES:
+            raise ValueError(
+                f"TacticalLaneObservationWrapper supports at most {self.NUM_LANES} lanes, got {lanes_count}"
+            )
         self.collision_penalty = collision_penalty
         self.overtake_bonus = overtake_bonus
         self.blockage_coef = blockage_coef
@@ -517,6 +547,7 @@ class TacticalLaneObservationWrapper(gym.Wrapper):
         self.overtake_dwell_steps = overtake_dwell_steps
         self.max_overtake_lon_dist = max_overtake_lon_dist
         self.lateral_debounce_steps = lateral_debounce_steps
+        self.compute_obs = compute_obs
         self._was_crashed = False
 
         self.obs_dim = (
@@ -731,7 +762,7 @@ class TacticalLaneObservationWrapper(gym.Wrapper):
                 if abs(v_lane - ego_lane) <= 1:
                     self._vehicles_ahead.add(id(v))
 
-        obs = self._build_tactical_obs()
+        obs = self._build_tactical_obs() if self.compute_obs else np.empty(0, dtype=np.float32)
         self._was_crashed = False
         info["action_mask"] = self._get_action_mask()
         info["overtake_count"] = 0
@@ -778,7 +809,7 @@ class TacticalLaneObservationWrapper(gym.Wrapper):
         self._prev_heading = current_heading
 
         # --- Build tactical observation ---
-        obs = self._build_tactical_obs()
+        obs = self._build_tactical_obs() if self.compute_obs else np.empty(0, dtype=np.float32)
 
         # --- Calibrated Reward Shaping (only for discrete meta-actions) ---
         reward = base_reward
@@ -832,37 +863,16 @@ class TacticalLaneObservationWrapper(gym.Wrapper):
                     self._steps_blocked = 0
 
                 # Overtake bonus (strictly adjacent corridor: |lane_diff| <= 1, debounced with dwell and once-per-episode credit)
-                current_candidates: list[tuple[float, int]] = []
-                ego_lane = ego.lane_index[2] if hasattr(ego, "lane_index") else 0
-                for v in unwrapped.road.vehicles:
-                    if v is not ego:
-                        v_id = id(v)
-                        if v_id in self._credited_overtakes:
-                            continue
-                        v_lane = v.lane_index[2] if hasattr(v, "lane_index") else 0
-                        lane_diff = abs(v_lane - ego_lane)
-                        dx = float(v.position[0] - ego.position[0])
-                        dy = abs(float(v.position[1] - ego.position[1]))
-
-                        if dx > 0:
-                            if lane_diff <= 1:
-                                self._vehicles_ahead.add(v_id)
-                            self._dwell_counters[v_id] = 0
-                        elif dx < 0 and v_id in self._vehicles_ahead:
-                            if lane_diff <= 1 and abs(dx) <= self.max_overtake_lon_dist:
-                                self._dwell_counters[v_id] = self._dwell_counters.get(v_id, 0) + 1
-                                if self._dwell_counters[v_id] >= self.overtake_dwell_steps:
-                                    current_candidates.append((dy, v_id))
-                            else:
-                                self._dwell_counters[v_id] = 0
-                        else:
-                            self._dwell_counters[v_id] = 0
-
-                if current_candidates:
-                    current_candidates.sort(key=lambda item: item[0])
-                    _, best_id = current_candidates[0]
-                    self._credited_overtakes.add(best_id)
-                    overtake_count = 1
+                overtake_count = _update_overtake_tracker(
+                    ego=ego,
+                    vehicles=unwrapped.road.vehicles,
+                    vehicles_ahead=self._vehicles_ahead,
+                    credited_overtakes=self._credited_overtakes,
+                    dwell_counters=self._dwell_counters,
+                    overtake_dwell_steps=self.overtake_dwell_steps,
+                    max_overtake_lon_dist=self.max_overtake_lon_dist,
+                )
+                if overtake_count:
                     reward += self.overtake_bonus
 
                 # Lane change regularization
@@ -873,11 +883,17 @@ class TacticalLaneObservationWrapper(gym.Wrapper):
 
                 # Action jitter penalty (discourage bang-bang oscillation between FASTER and SLOWER)
                 if self._prev_action is not None:
-                    if (action == 3 and self._prev_action == 4) or (action == 4 and self._prev_action == 3):
+                    if (filtered_action == 3 and self._prev_action == 4) or (
+                        filtered_action == 4 and self._prev_action == 3
+                    ):
                         reward -= self.jitter_penalty
-                    elif action in [3, 4] and self._prev_action in [1, 3, 4] and action != self._prev_action:
+                    elif (
+                        filtered_action in (3, 4)
+                        and self._prev_action in (1, 3, 4)
+                        and filtered_action != self._prev_action
+                    ):
                         reward -= self.jitter_penalty * 0.4
-                self._prev_action = action
+                self._prev_action = filtered_action
 
         info["action_mask"] = self._get_action_mask()
         info["overtake_count"] = overtake_count if not ego.crashed else 0
